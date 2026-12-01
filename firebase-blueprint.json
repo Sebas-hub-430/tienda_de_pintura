@@ -1,0 +1,238 @@
+{
+  "entities": {
+    "RgbColor": {
+      "title": "RgbColor",
+      "description": "Componentes numéricos RGB (0-255).",
+      "type": "object",
+      "properties": {
+        "r": { "type": "number", "description": "Canal rojo 0-255" },
+        "g": { "type": "number", "description": "Canal verde 0-255" },
+        "b": { "type": "number", "description": "Canal azul 0-255" }
+      },
+      "required": ["r", "g", "b"]
+    },
+    "ColorSpec": {
+      "title": "ColorSpec",
+      "description": "Especificación de color en HEX, RGB y Pantone.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "hex": {
+          "type": "string",
+          "pattern": "^#[0-9A-Fa-f]{6}$",
+          "maxLength": 7
+        },
+        "rgb": { "$ref": "RgbColor" },
+        "pantone": { "type": "string", "minLength": 1, "maxLength": 60 }
+      },
+      "required": ["name", "hex", "rgb", "pantone"]
+    },
+    "UserWorkspace": {
+      "title": "UserWorkspace",
+      "description": "Estado de inicialización del espacio de tienda del usuario.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "seeded": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "seeded", "createdAt", "updatedAt"]
+    },
+    "FinishedProduct": {
+      "title": "FinishedProduct",
+      "description": "Producto terminado en tienda (pinturas listas, lijas, compresores, brochas, solventes).",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "sku": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "brand": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "productType": {
+          "type": "string",
+          "enum": ["Pinturas listas", "Lijas", "Compresores", "Brochas", "Solventes"]
+        },
+        "category": {
+          "type": "string",
+          "enum": ["Arquitectónica", "Automotriz", "Industrial"]
+        },
+        "subcategory": { "type": "string", "maxLength": 60 },
+        "industrialChannel": {
+          "type": "string",
+          "enum": ["Clientes", "Pintores", "Coloristas de mostrador"]
+        },
+        "color": { "$ref": "ColorSpec" },
+        "lot": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "unit": {
+          "type": "string",
+          "enum": ["galones", "cuartos", "litros", "unidades", "pliegos", "kits"]
+        },
+        "stock": { "type": "number" },
+        "minStock": { "type": "number" },
+        "price": { "type": "number" },
+        "location": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "notes": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "sku",
+        "name",
+        "brand",
+        "productType",
+        "lot",
+        "unit",
+        "stock",
+        "minStock",
+        "price",
+        "location",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "LabBaseMaterial": {
+      "title": "LabBaseMaterial",
+      "description": "Materia prima de laboratorio: base para pinturas medida en galones.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "sku": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "baseType": {
+          "type": "string",
+          "enum": [
+            "Pastel",
+            "Media",
+            "Profunda",
+            "Neutra / Clear",
+            "Poliéster Automotriz",
+            "Epóxica Industrial"
+          ]
+        },
+        "category": {
+          "type": "string",
+          "enum": ["Arquitectónica", "Automotriz", "Industrial"]
+        },
+        "lot": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "stockGallons": { "type": "number" },
+        "minGallons": { "type": "number" },
+        "capacityGallons": { "type": "number" },
+        "location": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "sku",
+        "name",
+        "baseType",
+        "category",
+        "lot",
+        "stockGallons",
+        "minGallons",
+        "capacityGallons",
+        "location",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "LabPureTint": {
+      "title": "LabPureTint",
+      "description": "Materia prima de laboratorio: tinte puro concentrado medido en mililitros.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "sku": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "pigmentCode": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "color": { "$ref": "ColorSpec" },
+        "lot": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "stockMl": { "type": "number" },
+        "minMl": { "type": "number" },
+        "canisterCapacityMl": { "type": "number" },
+        "compatibleWith": { "type": "array" },
+        "location": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "sku",
+        "name",
+        "pigmentCode",
+        "color",
+        "lot",
+        "stockMl",
+        "minMl",
+        "canisterCapacityMl",
+        "compatibleWith",
+        "location",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MovementRecord": {
+      "title": "MovementRecord",
+      "description": "Registro inmutable de movimientos de inventario y preparaciones de laboratorio.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "track": { "type": "string", "enum": ["terminados", "laboratorio"] },
+        "itemId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "itemName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "sku": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "lot": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "action": {
+          "type": "string",
+          "enum": ["Entrada", "Salida", "Preparación Lab", "Ajuste"]
+        },
+        "quantityDelta": { "type": "number" },
+        "unit": { "type": "string", "minLength": 1, "maxLength": 30 },
+        "actorProfile": {
+          "type": "string",
+          "enum": ["Clientes", "Pintores", "Coloristas de mostrador"]
+        },
+        "reason": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "track",
+        "itemId",
+        "itemName",
+        "sku",
+        "lot",
+        "action",
+        "quantityDelta",
+        "unit",
+        "actorProfile",
+        "reason",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserWorkspace" },
+      "description": "Estado de inicialización del inventario del usuario autenticado."
+    },
+    "/finished_products/{productId}": {
+      "schema": { "$ref": "#/entities/FinishedProduct" },
+      "description": "Catálogo y stock de productos terminados en tienda."
+    },
+    "/lab_bases/{baseId}": {
+      "schema": { "$ref": "#/entities/LabBaseMaterial" },
+      "description": "Stock de bases de laboratorio en galones."
+    },
+    "/lab_tints/{tintId}": {
+      "schema": { "$ref": "#/entities/LabPureTint" },
+      "description": "Stock de tintes puros concentrados en mililitros."
+    },
+    "/movements/{movementId}": {
+      "schema": { "$ref": "#/entities/MovementRecord" },
+      "description": "Bitácora de auditoría de entradas, salidas y mezclas de laboratorio."
+    }
+  }
+}

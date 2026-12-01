@@ -1,8 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { onAuthStateChanged, signOut, User } from 'firebase/auth';
 import {
   FlaskConical,
   History,
   LayoutGrid,
+  LogOut,
   Menu,
   Package,
   Palette,
@@ -10,6 +12,18 @@ import {
   RotateCcw,
   X,
 } from 'lucide-react';
+import { auth } from './firebase';
+import {
+  adjustStockAndLogToDb,
+  ensureUserWorkspaceAndSeed,
+  executeLabMixInDb,
+  resetCatalogInDb,
+  saveFinishedProductToDb,
+  saveLabBaseToDb,
+  saveLabTintToDb,
+  subscribeInventory,
+} from './services/inventoryFirestore';
+import { AuthGate } from './components/AuthGate';
 import { BrandLogo } from './components/BrandLogo';
 import { AdvancedSearchBar } from './components/AdvancedSearchBar';
 import { ParallelOverview } from './components/ParallelOverview';
@@ -30,12 +44,6 @@ import {
   ProductFormModal,
 } from './components/ProductFormModal';
 import {
-  INITIAL_FINISHED_PRODUCTS,
-  INITIAL_LAB_BASES,
-  INITIAL_LAB_TINTS,
-  INITIAL_MOVEMENTS,
-} from './data/initialInventory';
-import {
   FinishedProduct,
   IndustrialSegment,
   LabBaseMaterial,
@@ -53,8 +61,6 @@ type AppTab =
   | 'laboratorio'
   | 'categorias'
   | 'movimientos';
-
-const STORAGE_KEY = 'pintures_inventory_state_v1';
 
 const DEFAULT_FILTERS: SearchFilterState = {
   query: '',
@@ -80,85 +86,64 @@ function normalizeSearchQuery(raw: string): string {
 }
 
 export default function App() {
+  const [user, setUser] = useState<User | null>(null);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [seeding, setSeeding] = useState(false);
+  const [dbError, setDbError] = useState<Error | null>(null);
+
   const [activeTab, setActiveTab] = useState<AppTab>('paralelo');
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
-  const [finishedProducts, setFinishedProducts] = useState<FinishedProduct[]>(
-    () => {
-      try {
-        const saved = localStorage.getItem(STORAGE_KEY);
-        if (saved) {
-          const parsed = JSON.parse(saved);
-          if (Array.isArray(parsed.finishedProducts)) {
-            return parsed.finishedProducts;
-          }
-        }
-      } catch {
-        // Ignore malformed localStorage
-      }
-      return INITIAL_FINISHED_PRODUCTS;
-    }
-  );
-
-  const [labBases, setLabBases] = useState<LabBaseMaterial[]>(() => {
-    try {
-      const saved = localStorage.getItem(STORAGE_KEY);
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed.labBases)) return parsed.labBases;
-      }
-    } catch {
-      // Ignore
-    }
-    return INITIAL_LAB_BASES;
-  });
-
-  const [labTints, setLabTints] = useState<LabPureTint[]>(() => {
-    try {
-      const saved = localStorage.getItem(STORAGE_KEY);
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed.labTints)) return parsed.labTints;
-      }
-    } catch {
-      // Ignore
-    }
-    return INITIAL_LAB_TINTS;
-  });
-
-  const [movements, setMovements] = useState<MovementRecord[]>(() => {
-    try {
-      const saved = localStorage.getItem(STORAGE_KEY);
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed.movements)) return parsed.movements;
-      }
-    } catch {
-      // Ignore
-    }
-    return INITIAL_MOVEMENTS;
-  });
+  const [finishedProducts, setFinishedProducts] = useState<FinishedProduct[]>([]);
+  const [labBases, setLabBases] = useState<LabBaseMaterial[]>([]);
+  const [labTints, setLabTints] = useState<LabPureTint[]>([]);
+  const [movements, setMovements] = useState<MovementRecord[]>([]);
 
   const [filters, setFilters] = useState<SearchFilterState>(DEFAULT_FILTERS);
   const [mixerOpen, setMixerOpen] = useState(false);
   const [stockTarget, setStockTarget] = useState<StockTarget | null>(null);
   const [formModal, setFormModal] = useState<FormModalMode>(null);
 
+  if (dbError) {
+    throw dbError;
+  }
+
   useEffect(() => {
-    try {
-      localStorage.setItem(
-        STORAGE_KEY,
-        JSON.stringify({
-          finishedProducts,
-          labBases,
-          labTints,
-          movements,
-        })
-      );
-    } catch {
-      // Ignore storage quota errors
-    }
-  }, [finishedProducts, labBases, labTints, movements]);
+    const unsubAuth = onAuthStateChanged(auth, async (currentUser) => {
+      setUser(currentUser);
+      setAuthLoading(false);
+      if (currentUser) {
+        setSeeding(true);
+        try {
+          await ensureUserWorkspaceAndSeed(currentUser);
+        } catch (err) {
+          setDbError(err instanceof Error ? err : new Error(String(err)));
+        } finally {
+          setSeeding(false);
+        }
+      } else {
+        setFinishedProducts([]);
+        setLabBases([]);
+        setLabTints([]);
+        setMovements([]);
+      }
+    });
+    return () => unsubAuth();
+  }, []);
+
+  useEffect(() => {
+    if (!user || seeding) return;
+
+    const unsubscribe = subscribeInventory(user.uid, {
+      onFinished: setFinishedProducts,
+      onBases: setLabBases,
+      onTints: setLabTints,
+      onMovements: setMovements,
+      onError: (err) => setDbError(err),
+    });
+
+    return () => unsubscribe();
+  }, [user, seeding]);
 
   const availableLots = useMemo(() => {
     const set = new Set<string>();
@@ -386,242 +371,66 @@ export default function App() {
     });
   }, [movements, filters]);
 
+  if (authLoading || !user || seeding) {
+    return <AuthGate loading={authLoading} seeding={seeding} />;
+  }
+
   const totalFilteredResults =
     filteredFinished.length + filteredBases.length + filteredTints.length;
 
-  const handleConfirmStockMovement = (payload: {
+  const handleConfirmStockMovement = async (payload: {
     target: StockTarget;
     action: 'Entrada' | 'Salida' | 'Ajuste';
     amount: number;
     actorProfile: IndustrialSegment;
     reason: string;
   }) => {
-    const { target, action, amount, actorProfile, reason } = payload;
-    const nowIso = new Date().toISOString();
-    let delta = 0;
-
-    if (target.kind === 'finished') {
-      setFinishedProducts((prev) =>
-        prev.map((item) => {
-          if (item.id !== target.id) return item;
-          const nextStock =
-            action === 'Entrada'
-              ? item.stock + amount
-              : action === 'Salida'
-                ? Math.max(0, item.stock - amount)
-                : amount;
-          delta = nextStock - item.stock;
-          return { ...item, stock: nextStock, updatedAt: nowIso };
-        })
-      );
-      delta =
-        action === 'Entrada'
-          ? amount
-          : action === 'Salida'
-            ? -amount
-            : amount - target.currentStock;
-    } else if (target.kind === 'base') {
-      setLabBases((prev) =>
-        prev.map((b) => {
-          if (b.id !== target.id) return b;
-          const nextStock =
-            action === 'Entrada'
-              ? b.stockGallons + amount
-              : action === 'Salida'
-                ? Math.max(0, b.stockGallons - amount)
-                : amount;
-          return {
-            ...b,
-            stockGallons: Number(nextStock.toFixed(2)),
-            updatedAt: nowIso,
-          };
-        })
-      );
-      delta =
-        action === 'Entrada'
-          ? amount
-          : action === 'Salida'
-            ? -amount
-            : Number((amount - target.currentStock).toFixed(2));
-    } else {
-      setLabTints((prev) =>
-        prev.map((t) => {
-          if (t.id !== target.id) return t;
-          const nextStock =
-            action === 'Entrada'
-              ? t.stockMl + amount
-              : action === 'Salida'
-                ? Math.max(0, t.stockMl - amount)
-                : amount;
-          return { ...t, stockMl: nextStock, updatedAt: nowIso };
-        })
-      );
-      delta =
-        action === 'Entrada'
-          ? amount
-          : action === 'Salida'
-            ? -amount
-            : amount - target.currentStock;
+    try {
+      await adjustStockAndLogToDb(user.uid, payload);
+    } catch (err) {
+      setDbError(err instanceof Error ? err : new Error(String(err)));
     }
-
-    const record: MovementRecord = {
-      id: `mov-${Date.now()}`,
-      timestamp: nowIso,
-      track: target.track,
-      itemId: target.id,
-      itemName: target.name,
-      sku: target.sku,
-      lot: target.lot,
-      action,
-      quantityDelta: delta,
-      unit: target.unit,
-      actorProfile,
-      reason,
-    };
-
-    setMovements((prev) => [record, ...prev]);
   };
 
-  const handleExecuteMix = (payload: MixFormulaPayload) => {
-    const nowIso = new Date().toISOString();
-    const newMovements: MovementRecord[] = [];
-    const baseObj = labBases.find((b) => b.id === payload.baseId);
-
-    if (baseObj) {
-      setLabBases((prev) =>
-        prev.map((b) =>
-          b.id === baseObj.id
-            ? {
-                ...b,
-                stockGallons: Number(
-                  Math.max(0, b.stockGallons - payload.gallons).toFixed(2)
-                ),
-                updatedAt: nowIso,
-              }
-            : b
-        )
-      );
-      newMovements.push({
-        id: `mov-mix-b-${Date.now()}`,
-        timestamp: nowIso,
-        track: 'laboratorio',
-        itemId: baseObj.id,
-        itemName: baseObj.name,
-        sku: baseObj.sku,
-        lot: baseObj.lot,
-        action: 'Preparación Lab',
-        quantityDelta: -payload.gallons,
-        unit: 'galones',
-        actorProfile: payload.industrialChannel,
-        reason: `Fórmula ${payload.color.name} (${payload.color.hex} · ${payload.lot})`,
-      });
+  const handleExecuteMix = async (payload: MixFormulaPayload) => {
+    try {
+      await executeLabMixInDb(user.uid, payload, labBases, labTints);
+    } catch (err) {
+      setDbError(err instanceof Error ? err : new Error(String(err)));
     }
+  };
 
-    if (payload.tints.length > 0) {
-      setLabTints((prev) =>
-        prev.map((t) => {
-          const used = payload.tints.find((line) => line.tintId === t.id);
-          if (!used) return t;
-          return {
-            ...t,
-            stockMl: Math.max(0, t.stockMl - used.ml),
-            updatedAt: nowIso,
-          };
-        })
-      );
-
-      payload.tints.forEach((line, idx) => {
-        const tintObj = labTints.find((t) => t.id === line.tintId);
-        if (!tintObj) return;
-        newMovements.push({
-          id: `mov-mix-t-${Date.now()}-${idx}`,
-          timestamp: nowIso,
-          track: 'laboratorio',
-          itemId: tintObj.id,
-          itemName: tintObj.name,
-          sku: tintObj.sku,
-          lot: tintObj.lot,
-          action: 'Preparación Lab',
-          quantityDelta: -line.ml,
-          unit: 'ml',
-          actorProfile: payload.industrialChannel,
-          reason: `Dosificación para ${payload.color.name} (${payload.lot})`,
-        });
-      });
+  const handleSaveFinished = async (item: FinishedProduct, isEdit: boolean) => {
+    try {
+      await saveFinishedProductToDb(user.uid, item, isEdit);
+    } catch (err) {
+      setDbError(err instanceof Error ? err : new Error(String(err)));
     }
+  };
 
-    if (payload.registerFinished) {
-      const skuPrefix =
-        payload.category === 'Arquitectónica'
-          ? 'ARQ'
-          : payload.category === 'Automotriz'
-            ? 'AUT'
-            : 'IND';
-      const newFinished: FinishedProduct = {
-        id: `fp-mix-${Date.now()}`,
-        sku: `PT-${skuPrefix}-${Math.floor(300 + Math.random() * 699)}`,
-        name: payload.productName,
-        brand: 'PINTURE´S Lab',
-        productType: 'Pinturas listas',
-        category: payload.category,
-        subcategory: payload.subcategory,
-        industrialChannel: payload.industrialChannel,
-        color: payload.color,
-        lot: payload.lot,
-        unit: 'galones',
-        stock: payload.gallons,
-        minStock: 2,
-        price: payload.pricePerGallon,
-        location: 'Mostrador Colorimetría · Despacho',
-        updatedAt: nowIso,
-        notes: `Preparado desde ${baseObj?.name || 'base'} en laboratorio.`,
-      };
-      setFinishedProducts((prev) => [newFinished, ...prev]);
-
-      newMovements.push({
-        id: `mov-mix-f-${Date.now()}`,
-        timestamp: nowIso,
-        track: 'terminados',
-        itemId: newFinished.id,
-        itemName: newFinished.name,
-        sku: newFinished.sku,
-        lot: newFinished.lot,
-        action: 'Entrada',
-        quantityDelta: payload.gallons,
-        unit: 'galones',
-        actorProfile: payload.industrialChannel,
-        reason: `Lote formulado en laboratorio (${payload.color.pantone})`,
-      });
+  const handleSaveBase = async (base: LabBaseMaterial, isEdit: boolean) => {
+    try {
+      await saveLabBaseToDb(user.uid, base, isEdit);
+    } catch (err) {
+      setDbError(err instanceof Error ? err : new Error(String(err)));
     }
-
-    setMovements((prev) => [...newMovements, ...prev]);
   };
 
-  const handleSaveFinished = (item: FinishedProduct, isEdit: boolean) => {
-    setFinishedProducts((prev) =>
-      isEdit ? prev.map((p) => (p.id === item.id ? item : p)) : [item, ...prev]
-    );
+  const handleSaveTint = async (tint: LabPureTint, isEdit: boolean) => {
+    try {
+      await saveLabTintToDb(user.uid, tint, isEdit);
+    } catch (err) {
+      setDbError(err instanceof Error ? err : new Error(String(err)));
+    }
   };
 
-  const handleSaveBase = (base: LabBaseMaterial, isEdit: boolean) => {
-    setLabBases((prev) =>
-      isEdit ? prev.map((b) => (b.id === base.id ? base : b)) : [base, ...prev]
-    );
-  };
-
-  const handleSaveTint = (tint: LabPureTint, isEdit: boolean) => {
-    setLabTints((prev) =>
-      isEdit ? prev.map((t) => (t.id === tint.id ? tint : t)) : [tint, ...prev]
-    );
-  };
-
-  const handleResetDemo = () => {
-    setFinishedProducts(INITIAL_FINISHED_PRODUCTS);
-    setLabBases(INITIAL_LAB_BASES);
-    setLabTints(INITIAL_LAB_TINTS);
-    setMovements(INITIAL_MOVEMENTS);
-    setFilters(DEFAULT_FILTERS);
-    localStorage.removeItem(STORAGE_KEY);
+  const handleResetDemo = async () => {
+    try {
+      await resetCatalogInDb(user.uid, finishedProducts, labBases, labTints);
+      setFilters(DEFAULT_FILTERS);
+    } catch (err) {
+      setDbError(err instanceof Error ? err : new Error(String(err)));
+    }
   };
 
   const navItems: {
@@ -712,7 +521,10 @@ export default function App() {
           </div>
         </div>
 
-        <div className="border-t border-zinc-200 p-4">
+        <div className="space-y-2 border-t border-zinc-200 p-4">
+          <div className="px-1 text-xs text-zinc-500 truncate">
+            {user.displayName || user.email}
+          </div>
           <button
             type="button"
             onClick={handleResetDemo}
@@ -720,6 +532,14 @@ export default function App() {
           >
             <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
             Restablecer catálogo base
+          </button>
+          <button
+            type="button"
+            onClick={() => void signOut(auth)}
+            className="flex w-full items-center justify-center gap-2 rounded-lg border border-zinc-200 bg-white px-3 py-2 text-xs font-medium text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900"
+          >
+            <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+            Cerrar sesión
           </button>
         </div>
       </aside>
@@ -769,17 +589,28 @@ export default function App() {
                 })}
               </nav>
             </div>
-            <div className="border-t border-zinc-200 p-4">
+            <div className="space-y-2 border-t border-zinc-200 p-4">
               <button
                 type="button"
                 onClick={() => {
-                  handleResetDemo();
+                  void handleResetDemo();
                   setMobileNavOpen(false);
                 }}
                 className="flex w-full items-center justify-center gap-2 rounded-lg border border-zinc-200 bg-white px-3 py-2 text-xs font-medium text-zinc-600"
               >
                 <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
                 Restablecer catálogo base
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  void signOut(auth);
+                  setMobileNavOpen(false);
+                }}
+                className="flex w-full items-center justify-center gap-2 rounded-lg border border-zinc-200 bg-white px-3 py-2 text-xs font-medium text-zinc-600"
+              >
+                <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+                Cerrar sesión
               </button>
             </div>
           </aside>
@@ -788,7 +619,6 @@ export default function App() {
 
       {/* Main Content Workspace */}
       <div className="flex min-w-0 flex-1 flex-col">
-        {/* Top Bar Contract: Breadcrumb left + 1-2 primary actions right */}
         <header className="sticky top-0 z-30 flex items-center justify-between gap-4 border-b border-zinc-200 bg-white px-4 py-3 sm:px-6">
           <div className="flex items-center gap-3 min-w-0">
             <button
@@ -836,7 +666,6 @@ export default function App() {
           </div>
         </header>
 
-        {/* Viewport Body */}
         <main className="mx-auto w-full max-w-[1440px] flex-1 space-y-5 p-4 sm:p-6">
           <AdvancedSearchBar
             filters={filters}
