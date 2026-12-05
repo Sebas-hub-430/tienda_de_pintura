@@ -1,5 +1,5 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { onAuthStateChanged, signOut, User } from 'firebase/auth';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import type { User } from '@supabase/supabase-js';
 import {
   FlaskConical,
   History,
@@ -12,18 +12,20 @@ import {
   RotateCcw,
   X,
 } from 'lucide-react';
-import { auth } from './firebase';
+import { isSupabaseConfigured, supabase } from './supabase';
 import {
   adjustStockAndLogToDb,
   ensureUserWorkspaceAndSeed,
   executeLabMixInDb,
+  fetchAllInventoryForUser,
   resetCatalogInDb,
   saveFinishedProductToDb,
   saveLabBaseToDb,
   saveLabTintToDb,
   subscribeInventory,
-} from './services/inventoryFirestore';
+} from './services/inventorySupabase';
 import { AuthGate } from './components/AuthGate';
+import { DbErrorNotice } from './components/DbErrorNotice';
 import { BrandLogo } from './components/BrandLogo';
 import { AdvancedSearchBar } from './components/AdvancedSearchBar';
 import { ParallelOverview } from './components/ParallelOverview';
@@ -104,37 +106,66 @@ export default function App() {
   const [stockTarget, setStockTarget] = useState<StockTarget | null>(null);
   const [formModal, setFormModal] = useState<FormModalMode>(null);
 
-  if (dbError) {
-    throw dbError;
-  }
+  const syncAfterMutation = useCallback(async (uid: string) => {
+    const data = await fetchAllInventoryForUser(uid);
+    setFinishedProducts(data.finishedProducts);
+    setLabBases(data.labBases);
+    setLabTints(data.labTints);
+    setMovements(data.movements);
+  }, []);
 
   useEffect(() => {
-    const unsubAuth = onAuthStateChanged(auth, async (currentUser) => {
+    if (!isSupabaseConfigured || !supabase) {
+      setAuthLoading(false);
+      return;
+    }
+
+    let mounted = true;
+    let initializedUid: string | null = null;
+
+    const handleSessionUser = async (currentUser: User | null) => {
+      if (!mounted) return;
       setUser(currentUser);
       setAuthLoading(false);
+
       if (currentUser) {
+        if (initializedUid === currentUser.id) return;
+        initializedUid = currentUser.id;
         setSeeding(true);
         try {
           await ensureUserWorkspaceAndSeed(currentUser);
         } catch (err) {
-          setDbError(err instanceof Error ? err : new Error(String(err)));
+          if (mounted) {
+            setDbError(err instanceof Error ? err : new Error(String(err)));
+          }
         } finally {
-          setSeeding(false);
+          if (mounted) setSeeding(false);
         }
       } else {
+        initializedUid = null;
         setFinishedProducts([]);
         setLabBases([]);
         setLabTints([]);
         setMovements([]);
       }
+    };
+
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((_event, session) => {
+      void handleSessionUser(session?.user ?? null);
     });
-    return () => unsubAuth();
+
+    return () => {
+      mounted = false;
+      subscription.unsubscribe();
+    };
   }, []);
 
   useEffect(() => {
-    if (!user || seeding) return;
+    if (!user || seeding || !isSupabaseConfigured) return;
 
-    const unsubscribe = subscribeInventory(user.uid, {
+    const unsubscribe = subscribeInventory(user.id, {
       onFinished: setFinishedProducts,
       onBases: setLabBases,
       onTints: setLabTints,
@@ -371,12 +402,43 @@ export default function App() {
     });
   }, [movements, filters]);
 
-  if (authLoading || !user || seeding) {
+  if (!isSupabaseConfigured || authLoading || !user || seeding) {
     return <AuthGate loading={authLoading} seeding={seeding} />;
+  }
+
+  if (dbError) {
+    return (
+      <DbErrorNotice
+        error={dbError}
+        retrying={seeding}
+        onRetry={() => {
+          setDbError(null);
+          setSeeding(true);
+          void ensureUserWorkspaceAndSeed(user)
+            .then(() => syncAfterMutation(user.id))
+            .catch((err) => {
+              setDbError(err instanceof Error ? err : new Error(String(err)));
+            })
+            .finally(() => {
+              setSeeding(false);
+            });
+        }}
+        onSignOut={() => {
+          setDbError(null);
+          if (supabase) void supabase.auth.signOut();
+        }}
+      />
+    );
   }
 
   const totalFilteredResults =
     filteredFinished.length + filteredBases.length + filteredTints.length;
+
+  const userDisplayLabel =
+    (user.user_metadata?.full_name as string | undefined) ||
+    (user.user_metadata?.name as string | undefined) ||
+    user.email ||
+    'Operador';
 
   const handleConfirmStockMovement = async (payload: {
     target: StockTarget;
@@ -386,7 +448,8 @@ export default function App() {
     reason: string;
   }) => {
     try {
-      await adjustStockAndLogToDb(user.uid, payload);
+      await adjustStockAndLogToDb(user.id, payload);
+      await syncAfterMutation(user.id);
     } catch (err) {
       setDbError(err instanceof Error ? err : new Error(String(err)));
     }
@@ -394,7 +457,8 @@ export default function App() {
 
   const handleExecuteMix = async (payload: MixFormulaPayload) => {
     try {
-      await executeLabMixInDb(user.uid, payload, labBases, labTints);
+      await executeLabMixInDb(user.id, payload, labBases, labTints);
+      await syncAfterMutation(user.id);
     } catch (err) {
       setDbError(err instanceof Error ? err : new Error(String(err)));
     }
@@ -402,7 +466,8 @@ export default function App() {
 
   const handleSaveFinished = async (item: FinishedProduct, isEdit: boolean) => {
     try {
-      await saveFinishedProductToDb(user.uid, item, isEdit);
+      await saveFinishedProductToDb(user.id, item, isEdit);
+      await syncAfterMutation(user.id);
     } catch (err) {
       setDbError(err instanceof Error ? err : new Error(String(err)));
     }
@@ -410,7 +475,8 @@ export default function App() {
 
   const handleSaveBase = async (base: LabBaseMaterial, isEdit: boolean) => {
     try {
-      await saveLabBaseToDb(user.uid, base, isEdit);
+      await saveLabBaseToDb(user.id, base, isEdit);
+      await syncAfterMutation(user.id);
     } catch (err) {
       setDbError(err instanceof Error ? err : new Error(String(err)));
     }
@@ -418,7 +484,8 @@ export default function App() {
 
   const handleSaveTint = async (tint: LabPureTint, isEdit: boolean) => {
     try {
-      await saveLabTintToDb(user.uid, tint, isEdit);
+      await saveLabTintToDb(user.id, tint, isEdit);
+      await syncAfterMutation(user.id);
     } catch (err) {
       setDbError(err instanceof Error ? err : new Error(String(err)));
     }
@@ -426,11 +493,17 @@ export default function App() {
 
   const handleResetDemo = async () => {
     try {
-      await resetCatalogInDb(user.uid, finishedProducts, labBases, labTints);
+      await resetCatalogInDb(user.id);
       setFilters(DEFAULT_FILTERS);
+      await syncAfterMutation(user.id);
     } catch (err) {
       setDbError(err instanceof Error ? err : new Error(String(err)));
     }
+  };
+
+  const handleSignOut = async () => {
+    if (!supabase) return;
+    await supabase.auth.signOut();
   };
 
   const navItems: {
@@ -523,7 +596,7 @@ export default function App() {
 
         <div className="space-y-2 border-t border-zinc-200 p-4">
           <div className="px-1 text-xs text-zinc-500 truncate">
-            {user.displayName || user.email}
+            {userDisplayLabel}
           </div>
           <button
             type="button"
@@ -535,7 +608,7 @@ export default function App() {
           </button>
           <button
             type="button"
-            onClick={() => void signOut(auth)}
+            onClick={() => void handleSignOut()}
             className="flex w-full items-center justify-center gap-2 rounded-lg border border-zinc-200 bg-white px-3 py-2 text-xs font-medium text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900"
           >
             <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
@@ -604,7 +677,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => {
-                  void signOut(auth);
+                  void handleSignOut();
                   setMobileNavOpen(false);
                 }}
                 className="flex w-full items-center justify-center gap-2 rounded-lg border border-zinc-200 bg-white px-3 py-2 text-xs font-medium text-zinc-600"
